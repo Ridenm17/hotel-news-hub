@@ -203,11 +203,22 @@ function Distribute($items, [int]$perSource, [int]$total) {
 $maxN = [int]$config.maxPerSection
 $perSrc = if ($config.maxPerSource) { [int]$config.maxPerSource } else { $maxN }
 $exec     = Distribute (@($sorted | Where-Object { $_.Category -eq 'exec' }))     $perSrc $maxN
-$industry = Distribute (@($sorted | Where-Object { $_.Category -eq 'industry' })) $perSrc $maxN
 
-Write-Host "`nClassified into $($exec.Count) executive, $($industry.Count) industry (of $($unique.Count) unique)"
+# Keep the two sections "somewhat even": cap Industry at balanceRatio x the number
+# of executive articles (executive content is inherently scarcer). Set balanceRatio
+# very high in feeds.json to effectively disable this.
+$industryMax = $maxN
+if ($config.balanceRatio -and $exec.Count -gt 0) {
+    $ratioCap = [int][Math]::Ceiling($exec.Count * [double]$config.balanceRatio)
+    $industryMax = [Math]::Min($maxN, [Math]::Max($ratioCap, 12))
+}
+$industry = Distribute (@($sorted | Where-Object { $_.Category -eq 'industry' })) $perSrc $industryMax
+
+Write-Host "`nShowing $($exec.Count) executive, $($industry.Count) industry (of $($unique.Count) unique fetched)"
 Write-Host "Executive Moves source mix:"
 $exec | Group-Object Source | Sort-Object Count -Descending | ForEach-Object { Write-Host ("  {0,-32} {1}" -f $_.Name, $_.Count) }
+Write-Host "Industry News source mix:"
+$industry | Group-Object Source | Sort-Object Count -Descending | ForEach-Object { Write-Host ("  {0,-32} {1}" -f $_.Name, $_.Count) }
 
 # ---------------------------------------------------------------------------
 # Render HTML
