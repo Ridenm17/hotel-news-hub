@@ -1,0 +1,46 @@
+name: Build and deploy hotel briefing
+
+on:
+  schedule:
+    # Runs every day at 11:00 UTC (~7am ET / 6am CT / 4am PT).
+    # Change the time by editing this line: "minute hour * * *" in UTC.
+    - cron: "0 11 * * *"
+  push:
+    branches: [ main ]
+  workflow_dispatch:   # lets you trigger a refresh manually from the Actions tab
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Allow one deploy at a time; newer runs supersede older queued ones.
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Generate site (PowerShell is preinstalled on the runner)
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload generated site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4

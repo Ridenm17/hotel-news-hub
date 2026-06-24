@@ -1,0 +1,331 @@
+#requires -Version 5.1
+<#
+  build.ps1 — Hotel Industry & Executive Briefing
+  Fetches hospitality RSS feeds, classifies articles into "Executive Moves" and
+  "Industry News", and renders a single static H2A-branded page to dist/index.html.
+
+  Dependency-free: pure PowerShell. Runs locally (Windows PowerShell 5.1) and on
+  GitHub Actions (pwsh on ubuntu). Feeds that fail are skipped, never fatal.
+#>
+
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$ProgressPreference = 'SilentlyContinue'
+
+$root    = Split-Path -Parent $MyInvocation.MyCommand.Path
+$distDir = Join-Path $root 'dist'
+$config  = Get-Content (Join-Path $root 'feeds.json') -Raw | ConvertFrom-Json
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+# RSS/Atom node values can be a string, a CDATA string, or an XmlElement holding
+# inline HTML. Normalize all of those to plain text.
+function Node-Text($node) {
+    if ($null -eq $node) { return '' }
+    if ($node -is [string])                 { return $node }
+    if ($node -is [System.Xml.XmlElement])  { return $node.InnerText }
+    if ($node -is [System.Array])           { return ($node | ForEach-Object { Node-Text $_ }) -join ' ' }
+    if ($node.PSObject.Properties['#text']) { return [string]$node.'#text' }
+    return [string]$node
+}
+
+function Clean-Text([string]$s) {
+    if (-not $s) { return '' }
+    $s = $s -replace '<[^>]+>', ' '                 # strip HTML tags
+    $s = [System.Net.WebUtility]::HtmlDecode($s)
+    $s = $s -replace '\s+', ' '                      # collapse whitespace
+    # Common WordPress/RSS boilerplate
+    $s = $s -replace '(?i)^\s*Reading Time:\s*[^.]*?minute[s]?\s*', ''
+    $s = $s -replace '(?i)\s*The post\b.*?\bappeared first on\b.*$', ''
+    $s = $s -replace '(?i)\s*Continue reading\b.*$', ''
+    return $s.Trim()
+}
+
+function Truncate([string]$s, [int]$n) {
+    if ($s.Length -le $n) { return $s }
+    $cut = $s.Substring(0, $n)
+    $sp  = $cut.LastIndexOf(' ')
+    if ($sp -gt ($n * 0.6)) { $cut = $cut.Substring(0, $sp) }
+    return $cut.TrimEnd() + '...'
+}
+
+function Parse-Date($raw) {
+    if (-not $raw) { return $null }
+    $raw = "$raw".Trim()
+    $dto = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParse($raw, [ref]$dto)) { return $dto }
+    $dt = [DateTime]::MinValue
+    if ([DateTime]::TryParse($raw, [ref]$dt))        { return [DateTimeOffset]$dt }
+    return $null
+}
+
+# Returns 'exec' for leadership/appointment articles, else 'industry'.
+function Classify([string]$title, [string]$summary) {
+    $t = $title.ToLower()
+    $b = ($title + ' ' + $summary).ToLower()
+
+    # Strong title signals -> executive moves
+    $titlePatterns = @(
+        '\bappoint', '\bnames?\b.*\b(ceo|cfo|coo|cco|cmo|president|gm|general manager|director|vp|vice president|head of|chief)',
+        '\bpromot', '\b(joins|joining)\b', '\bhire[sd]?\b', '\bappoints?\b',
+        '\bnew (ceo|cfo|coo|cco|cmo|president|gm|general manager|managing director|svp|evp|chief)\b',
+        '\bsteps? down\b', '\bsucceed', '\btapped\b', '\belevat', '\bto lead\b',
+        '\b(ceo|cfo|coo|cco|cmo)\b', '\bgeneral manager\b', '\bmanaging director\b',
+        '\bappointment', '\bexecutive (appointment|move|hire)', '\bleadership (team|change|appointment)',
+        '\bdeparts?\b', '\bretire', '\bresign'
+    )
+    foreach ($p in $titlePatterns) {
+        if ($t -match $p) { return 'exec' }
+    }
+    # Body fallback: appointment phrasing anywhere
+    if ($b -match '\bhas (been )?(named|appointed|promoted|hired)\b') { return 'exec' }
+    if ($b -match '\bas (its |their |the )?(new )?(ceo|cfo|coo|president|general manager|managing director)\b') { return 'exec' }
+
+    return 'industry'
+}
+
+function Norm-Key([string]$s) {
+    return ($s.ToLower() -replace '[^a-z0-9]', '')
+}
+
+# ---------------------------------------------------------------------------
+# Fetch + parse feeds
+# ---------------------------------------------------------------------------
+$articles = @()
+$sourcesOk = @()
+$sourcesFail = @()
+
+foreach ($feed in $config.feeds) {
+    try {
+        $resp = Invoke-WebRequest -Uri $feed.url -UseBasicParsing -TimeoutSec 25 `
+                    -Headers @{ 'User-Agent' = 'Mozilla/5.0 (compatible; H2A-NewsBot/1.0)' }
+        $xml  = [xml]$resp.Content
+
+        $items = @()
+        if ($xml.rss)  { $items += @($xml.rss.channel.item) }
+        if ($xml.feed)  { $items += @($xml.feed.entry) }
+        $items = $items | Where-Object { $_ }
+
+        $count = 0
+        foreach ($it in $items) {
+            # Link: RSS string, or Atom <link href=...>
+            $link = $null
+            if ($it.link -is [string]) { $link = $it.link }
+            elseif ($it.link.href)      { $link = $it.link.href }
+            elseif ($it.link)           { $link = @($it.link)[0].href }
+
+            $title = Clean-Text (Node-Text $it.title)
+            if (-not $title -or -not $link) { continue }
+
+            $rawDesc = if ($it.description) { Node-Text $it.description }
+                       elseif ($it.summary)  { Node-Text $it.summary }
+                       elseif ($it.content)  { Node-Text $it.content }
+                       else { '' }
+            $summary = Truncate (Clean-Text $rawDesc) 220
+
+            # Per-feed category override (e.g. a dedicated appointments feed) wins;
+            # otherwise classify by keywords.
+            $cat = if ($feed.category) { "$($feed.category)" } else { Classify $title $summary }
+
+            $rawDate = if ($it.pubDate) { "$($it.pubDate)" }
+                       elseif ($it.published) { "$($it.published)" }
+                       elseif ($it.updated)   { "$($it.updated)" }
+                       elseif ($it.date)      { "$($it.date)" }
+                       else { $null }
+            $date = Parse-Date $rawDate
+
+            $articles += [pscustomobject]@{
+                Title    = $title
+                Link     = "$link".Trim()
+                Summary  = $summary
+                Date     = $date
+                Source   = $feed.name
+                Category = $cat
+                Key      = (Norm-Key $title)
+            }
+            $count++
+        }
+        $sourcesOk += "$($feed.name) ($count)"
+        Write-Host "OK   $($feed.name): $count items"
+    }
+    catch {
+        $sourcesFail += $feed.name
+        Write-Host "FAIL $($feed.name): $($_.Exception.Message)"
+    }
+}
+
+if ($articles.Count -eq 0) {
+    throw "No articles fetched from any feed. Aborting so the live site is not overwritten with an empty page."
+}
+
+# ---------------------------------------------------------------------------
+# Dedupe (by normalized title) + sort newest first
+# ---------------------------------------------------------------------------
+$seen = @{}
+$unique = foreach ($a in $articles) {
+    if (-not $seen.ContainsKey($a.Key)) { $seen[$a.Key] = $true; $a }
+}
+
+$sorted = $unique | Sort-Object -Property @{ Expression = {
+    if ($_.Date) { $_.Date } else { [DateTimeOffset]::MinValue }
+}; Descending = $true }
+
+$maxN = [int]$config.maxPerSection
+$exec     = @($sorted | Where-Object { $_.Category -eq 'exec' })     | Select-Object -First $maxN
+$industry = @($sorted | Where-Object { $_.Category -eq 'industry' }) | Select-Object -First $maxN
+
+Write-Host "`nClassified: $($exec.Count) executive, $($industry.Count) industry (of $($unique.Count) unique)"
+
+# ---------------------------------------------------------------------------
+# Render HTML
+# ---------------------------------------------------------------------------
+function Esc([string]$s) { return [System.Net.WebUtility]::HtmlEncode($s) }
+
+function Render-Card($a) {
+    $when = if ($a.Date) { $a.Date.ToString('MMM d, yyyy') } else { '' }
+    $sum  = if ($a.Summary) { "<p class=`"sum`">$(Esc $a.Summary)</p>" } else { '' }
+    @"
+      <article class="card">
+        <div class="meta"><span class="src">$(Esc $a.Source)</span><span class="dot">&middot;</span><span class="date">$when</span></div>
+        <h3><a href="$(Esc $a.Link)" target="_blank" rel="noopener">$(Esc $a.Title)</a></h3>
+        $sum
+      </article>
+"@
+}
+
+$execCards     = ($exec     | ForEach-Object { Render-Card $_ }) -join "`n"
+$industryCards = ($industry | ForEach-Object { Render-Card $_ }) -join "`n"
+
+# Build/updated timestamp. Allow override via BUILD_TIME env (GitHub Actions sets it).
+$nowUtc = if ($env:BUILD_TIME) { [DateTimeOffset]::Parse($env:BUILD_TIME) } else { [DateTimeOffset]::UtcNow }
+$stamp  = $nowUtc.ToString("MMMM d, yyyy 'at' h:mm tt 'UTC'")
+$year   = $nowUtc.Year
+
+$sourceList = ($config.feeds | ForEach-Object { Esc $_.name }) -join ' &middot; '
+
+$html = @"
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$(Esc $config.siteTitle) | H2A Hospitality Consulting</title>
+<meta name="description" content="$(Esc $config.siteSubtitle)">
+<style>
+  :root{
+    --teal:#29B9D3; --navy:#1A2B45; --ltteal:#D6F0F5;
+    --dgray:#333333; --mgray:#666666; --lgray:#F2F2F2; --white:#FFFFFF;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--lgray);color:var(--dgray);
+    font-family:Calibri,Arial,'Segoe UI',sans-serif;line-height:1.5;font-size:16px;}
+  a{color:var(--navy);}
+  header.site{background:var(--navy);color:#fff;padding:28px 20px 22px;}
+  header.site .wrap{max-width:1100px;margin:0 auto;}
+  .brand{font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--teal);font-weight:700;}
+  header.site h1{margin:6px 0 4px;font-size:30px;font-weight:700;line-height:1.15;}
+  header.site p.sub{margin:0;color:#c8d2e0;font-size:16px;}
+  .rule{height:4px;background:var(--teal);}
+  .updated{max-width:1100px;margin:0 auto;padding:12px 20px;color:var(--mgray);font-size:13px;
+    display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;}
+  .updated .pill{background:var(--ltteal);color:var(--navy);border-radius:20px;padding:2px 12px;font-weight:600;}
+  .tabs{max-width:1100px;margin:0 auto;padding:0 20px;display:flex;gap:8px;flex-wrap:wrap;}
+  .tab{cursor:pointer;border:none;background:#fff;color:var(--navy);font:inherit;font-weight:700;
+    padding:10px 18px;border-radius:8px 8px 0 0;border:1px solid #dde3ea;border-bottom:none;
+    box-shadow:0 -1px 0 #fff;}
+  .tab.active{background:var(--navy);color:#fff;}
+  .tab .n{font-weight:400;opacity:.8;font-size:13px;margin-left:6px;}
+  main{max-width:1100px;margin:0 auto;padding:0 20px 60px;}
+  .panel{display:none;background:#fff;border:1px solid #dde3ea;border-radius:0 8px 8px 8px;padding:8px 4px;}
+  .panel.active{display:block;}
+  .panel-head{padding:18px 18px 4px;}
+  .panel-head h2{margin:0;color:var(--navy);font-size:20px;}
+  .panel-head .desc{color:var(--mgray);font-size:14px;margin:2px 0 0;}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:2px;padding:12px;}
+  .card{background:#fff;border-radius:8px;padding:16px 18px;border:1px solid transparent;
+    transition:background .12s,border-color .12s;}
+  .card:hover{background:var(--lgray);border-color:#e2e8ef;}
+  .card .meta{font-size:12px;color:var(--mgray);text-transform:uppercase;letter-spacing:.04em;
+    display:flex;gap:8px;align-items:center;margin-bottom:6px;}
+  .card .src{color:var(--teal);font-weight:700;}
+  .card .dot{color:#c3ccd6;}
+  .card h3{margin:0;font-size:17px;line-height:1.3;font-weight:600;}
+  .card h3 a{color:var(--navy);text-decoration:none;}
+  .card h3 a:hover{color:var(--teal);text-decoration:underline;}
+  .card .sum{margin:8px 0 0;color:var(--dgray);font-size:14px;}
+  footer{max-width:1100px;margin:0 auto;padding:24px 20px 50px;color:var(--mgray);font-size:13px;}
+  footer .src-list{color:var(--mgray);margin-top:6px;}
+  @media(max-width:560px){header.site h1{font-size:24px;}.grid{grid-template-columns:1fr;}}
+</style>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <div class="brand">$(Esc $config.preparedBy)</div>
+    <h1>$(Esc $config.siteTitle)</h1>
+    <p class="sub">$(Esc $config.siteSubtitle)</p>
+  </div>
+</header>
+<div class="rule"></div>
+
+<div class="updated">
+  <span class="pill">Updated daily</span>
+  <span>Last refreshed: $stamp</span>
+</div>
+
+<div class="tabs">
+  <button class="tab active" data-tab="exec">Executive Moves<span class="n">$($exec.Count)</span></button>
+  <button class="tab" data-tab="industry">Industry News<span class="n">$($industry.Count)</span></button>
+</div>
+
+<main>
+  <section class="panel active" id="exec">
+    <div class="panel-head">
+      <h2>Executive Moves</h2>
+      <p class="desc">Appointments, promotions, and leadership changes across the hotel industry.</p>
+    </div>
+    <div class="grid">
+$execCards
+    </div>
+  </section>
+
+  <section class="panel" id="industry">
+    <div class="panel-head">
+      <h2>Industry News</h2>
+      <p class="desc">Openings, brands, operations, deals, and market trends.</p>
+    </div>
+    <div class="grid">
+$industryCards
+    </div>
+  </section>
+</main>
+
+<footer>
+  <strong>$(Esc $config.preparedBy)</strong><br>
+  Aggregated from publicly available hospitality news feeds. Headlines and summaries link to the original publishers; all rights remain with the respective sources.
+  <div class="src-list">Sources: $sourceList</div>
+  <div style="margin-top:8px;">&copy; $year $(Esc $config.preparedBy). For internal and client reference.</div>
+</footer>
+
+<script>
+  document.querySelectorAll('.tab').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      document.querySelectorAll('.tab').forEach(function(b){b.classList.remove('active');});
+      document.querySelectorAll('.panel').forEach(function(p){p.classList.remove('active');});
+      btn.classList.add('active');
+      document.getElementById(btn.dataset.tab).classList.add('active');
+    });
+  });
+</script>
+</body>
+</html>
+"@
+
+if (-not (Test-Path $distDir)) { New-Item -ItemType Directory -Path $distDir | Out-Null }
+$outFile = Join-Path $distDir 'index.html'
+$html | Out-File -FilePath $outFile -Encoding utf8
+
+Write-Host "`nWrote $outFile"
+Write-Host "Sources OK: $($sourcesOk -join ', ')"
+if ($sourcesFail.Count) { Write-Host "Sources FAILED: $($sourcesFail -join ', ')" }

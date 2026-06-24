@@ -1,0 +1,4 @@
+# Generated output — GitHub Actions rebuilds this on every run, so it
+# does not need to live in the repo. Delete this line if you prefer to
+# commit the built site as well.
+dist/
