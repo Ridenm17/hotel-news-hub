@@ -2,10 +2,12 @@
   "siteTitle": "Hotel Industry & Executive Briefing",
   "siteSubtitle": "A daily roundup of hotel leadership moves and industry news",
   "preparedBy": "H2A Hospitality Consulting",
-  "maxPerSection": 60,
+  "maxPerSection": 48,
+  "maxPerSource": 6,
   "feeds": [
     { "name": "Hospitality Net Appointments", "url": "https://www.hospitalitynet.org/rss/appointments.xml", "category": "exec" },
     { "name": "Hospitality Net",      "url": "https://www.hospitalitynet.org/rss/news.xml" },
+    { "name": "Asian Hospitality",    "url": "https://www.asianhospitality.com/feed/" },
     { "name": "Hotel Dive",           "url": "https://www.hoteldive.com/feeds/news/" },
     { "name": "Hotel Management",     "url": "https://www.hotelmanagement.net/rss.xml" },
     { "name": "Lodging Magazine",     "url": "https://lodgingmagazine.com/feed/" },

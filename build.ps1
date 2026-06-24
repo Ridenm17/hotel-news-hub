@@ -65,15 +65,19 @@ function Classify([string]$title, [string]$summary) {
     $t = $title.ToLower()
     $b = ($title + ' ' + $summary).ToLower()
 
+    $roles = '(ceo|cfo|coo|cco|cmo|cto|cio|president|gm|general manager|director|vp|svp|evp|vice president|head of|chief|managing director|executive)'
     # Strong title signals -> executive moves
     $titlePatterns = @(
-        '\bappoint', '\bnames?\b.*\b(ceo|cfo|coo|cco|cmo|president|gm|general manager|director|vp|vice president|head of|chief)',
-        '\bpromot', '\b(joins|joining)\b', '\bhire[sd]?\b', '\bappoints?\b',
-        '\bnew (ceo|cfo|coo|cco|cmo|president|gm|general manager|managing director|svp|evp|chief)\b',
+        '\bappoint',                                   # appoints, appointed, appointment
+        "\bname[sd]?\b.*\b$roles",                     # "X named VP", "names ... director"
+        "\bnew $roles\b",                              # "new general manager"
+        '\bpromot', '\bjoin(s|ing)?\b.*\bas\b', "\bjoin(s|ing)?\b.*\b$roles", '\bhire[sd]?\b',
         '\bsteps? down\b', '\bsucceed', '\btapped\b', '\belevat', '\bto lead\b',
-        '\b(ceo|cfo|coo|cco|cmo)\b', '\bgeneral manager\b', '\bmanaging director\b',
-        '\bappointment', '\bexecutive (appointment|move|hire)', '\bleadership (team|change|appointment)',
-        '\bdeparts?\b', '\bretire', '\bresign'
+        '\bdeparts?\b', '\bretire', '\bresign', '\bstepping down\b',
+        '\b(ceo|cfo|coo|cco|cmo|cto)\b', '\bgeneral manager\b', '\bmanaging director\b',
+        "\bappoints? .*\b$roles", '\bappointment',
+        '\bexecutive (appointment|move|hire|team)', '\bleadership (team|change|appointment|hire|role)',
+        '\bpeople on the move\b'
     )
     foreach ($p in $titlePatterns) {
         if ($t -match $p) { return 'exec' }
@@ -171,11 +175,39 @@ $sorted = $unique | Sort-Object -Property @{ Expression = {
     if ($_.Date) { $_.Date } else { [DateTimeOffset]::MinValue }
 }; Descending = $true }
 
-$maxN = [int]$config.maxPerSection
-$exec     = @($sorted | Where-Object { $_.Category -eq 'exec' })     | Select-Object -First $maxN
-$industry = @($sorted | Where-Object { $_.Category -eq 'industry' }) | Select-Object -First $maxN
+# Cap each source's contribution, then round-robin interleave so the list mixes
+# sources instead of stacking one feed's articles together. Date order is kept
+# within each source. Input must already be sorted newest-first.
+function Distribute($items, [int]$perSource, [int]$total) {
+    $queues = @{}
+    $order  = @()
+    foreach ($a in $items) {
+        if (-not $queues.ContainsKey($a.Source)) { $queues[$a.Source] = @(); $order += $a.Source }
+        if ($queues[$a.Source].Count -lt $perSource) { $queues[$a.Source] += $a }
+    }
+    $result = [System.Collections.ArrayList]::new()
+    $i = 0; $added = $true
+    while ($added -and $result.Count -lt $total) {
+        $added = $false
+        foreach ($src in $order) {
+            if ($queues[$src].Count -gt $i) {
+                [void]$result.Add($queues[$src][$i]); $added = $true
+                if ($result.Count -ge $total) { break }
+            }
+        }
+        $i++
+    }
+    return @($result)
+}
 
-Write-Host "`nClassified: $($exec.Count) executive, $($industry.Count) industry (of $($unique.Count) unique)"
+$maxN = [int]$config.maxPerSection
+$perSrc = if ($config.maxPerSource) { [int]$config.maxPerSource } else { $maxN }
+$exec     = Distribute (@($sorted | Where-Object { $_.Category -eq 'exec' }))     $perSrc $maxN
+$industry = Distribute (@($sorted | Where-Object { $_.Category -eq 'industry' })) $perSrc $maxN
+
+Write-Host "`nClassified into $($exec.Count) executive, $($industry.Count) industry (of $($unique.Count) unique)"
+Write-Host "Executive Moves source mix:"
+$exec | Group-Object Source | Sort-Object Count -Descending | ForEach-Object { Write-Host ("  {0,-32} {1}" -f $_.Name, $_.Count) }
 
 # ---------------------------------------------------------------------------
 # Render HTML
