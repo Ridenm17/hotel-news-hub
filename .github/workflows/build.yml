@@ -2,9 +2,11 @@ name: Build and deploy hotel briefing
 
 on:
   schedule:
-    # Runs every day at 11:00 UTC (~7am ET / 6am CT / 4am PT).
-    # Change the time by editing this line: "minute hour * * *" in UTC.
-    - cron: "0 11 * * *"
+    # Runs every day at 11:23 UTC (~7:23am ET / 6:23am CT / 4:23am PT).
+    # NOTE: the minute is deliberately NOT :00 — GitHub frequently delays or skips
+    # cron jobs scheduled at the top of the hour due to load. An odd minute is far
+    # more reliable. Change the time by editing this "minute hour * * *" line (UTC).
+    - cron: "23 11 * * *"
   push:
     branches: [ main ]
   workflow_dispatch:   # lets you trigger a refresh manually from the Actions tab
