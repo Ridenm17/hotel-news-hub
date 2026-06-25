@@ -215,9 +215,9 @@ foreach ($feed in $config.feeds) {
             $isUS        = Test-USRelevant $text
             $clientHits  = Match-Clients $text
 
-            # U.S.-only filter: drop clearly non-U.S. articles UNLESS they mention an
-            # H2A client/owner (those stay so they can appear on the Clients tab).
-            if ($config.usOnly -and -not $isUS -and $clientHits.Count -eq 0) {
+            # U.S.-only filter: drop clearly non-U.S. articles. Applies to every tab,
+            # including H2A Clients (so foreign owner/property news is excluded).
+            if ($config.usOnly -and -not $isUS) {
                 $skippedForeign++
                 continue
             }

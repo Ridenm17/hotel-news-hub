@@ -14,10 +14,10 @@
     { "name": "Sunseeker Resort",             "type": "property", "terms": ["Sunseeker"] },
     { "name": "W Fort Lauderdale",            "type": "property", "terms": ["W Fort Lauderdale", "W Ft Lauderdale", "W Ft. Lauderdale"] },
     { "name": "The Westin Portland",          "type": "property", "terms": ["Westin Portland"] },
+    { "name": "Island Resort (Fort Walton Beach)", "type": "property", "terms": ["Island Resort at Fort Walton", "Fort Walton Beach"] },
     { "name": "Blackstone (BRE)",             "type": "owner",    "terms": ["Blackstone", "BRE"] },
-    { "name": "BlackRock",                    "type": "owner",    "terms": ["BlackRock"] },
-    { "name": "IHG",                          "type": "owner",    "terms": ["IHG", "InterContinental Hotels Group"] },
     { "name": "Brookfield",                   "type": "owner",    "terms": ["Brookfield"] },
+    { "name": "IHG",                          "type": "owner",    "terms": ["IHG", "InterContinental Hotels Group"] },
     { "name": "Salamander",                   "type": "owner",    "terms": ["Salamander"] },
     { "name": "Hilton",                       "type": "owner",    "terms": ["Hilton"] }
   ],
