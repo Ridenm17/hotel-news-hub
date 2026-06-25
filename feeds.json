@@ -5,6 +5,7 @@
   "maxPerSection": 40,
   "maxPerSource": 5,
   "balanceRatio": 1.6,
+  "usOnly": true,
   "feeds": [
     { "name": "Hospitality Net Appointments", "url": "https://www.hospitalitynet.org/rss/appointments.xml", "category": "exec" },
     { "name": "eHotelier Appointments", "url": "https://insights.ehotelier.com/category/appointments/feed/", "category": "exec" },

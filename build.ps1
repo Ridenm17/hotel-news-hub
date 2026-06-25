@@ -93,12 +93,80 @@ function Norm-Key([string]$s) {
     return ($s.ToLower() -replace '[^a-z0-9]', '')
 }
 
+# --- U.S. relevance ---------------------------------------------------------
+# Allowlist of U.S. signals (states, big cities, country terms). Foreign denylist
+# of countries/regions/major non-U.S. cities. Logic: an explicit U.S. signal keeps
+# the article; otherwise an explicit foreign signal drops it; otherwise (no location
+# cue at all, e.g. a general trend piece) it is kept, since our core feeds are U.S.
+# trade publications. Heuristic, not perfect — tune the lists below as needed.
+$usSignals = @(
+  'united states','u\.s\.','u\.s\.a','\busa\b','\bamerica','\bamerican\b',
+  'alabama','alaska','arizona','arkansas','california','colorado','connecticut','delaware',
+  'florida','georgia','hawaii','idaho','illinois','indiana','iowa','kansas','kentucky',
+  'louisiana','maine','maryland','massachusetts','michigan','minnesota','mississippi',
+  'missouri','montana','nebraska','nevada','new hampshire','new jersey','new mexico',
+  'new york','north carolina','north dakota','ohio','oklahoma','oregon','pennsylvania',
+  'rhode island','south carolina','south dakota','tennessee','texas','utah','vermont',
+  'virginia','washington','west virginia','wisconsin','wyoming',
+  'los angeles','san francisco','san diego','las vegas','chicago','houston','dallas',
+  'austin','miami','orlando','atlanta','boston','seattle','denver','nashville','phoenix',
+  'scottsdale','philadelphia','new orleans','honolulu','maui','waikiki','wailea','napa',
+  'aspen','charleston','savannah','palm beach','palm springs','coronado','cincinnati',
+  'pittsburgh','minneapolis','tampa','sacramento','anaheim','brooklyn','manhattan',
+  'beverly hills','santa monica','sonoma','park city','jackson hole'
+)
+$foreignSignals = @(
+  'united kingdom','\bu\.k\.\b','\buk\b','london','england','scotland','wales','ireland','dublin',
+  'paris','france','french','germany','german','frankfurt','berlin','munich','madrid','spain',
+  'spanish','barcelona','italy','italian','rome','milan','venice','portugal','lisbon','porto',
+  'europe','european','asia','asian','india','indian','mumbai','delhi','bengaluru','bangalore',
+  'china','chinese','beijing','shanghai','hong kong','singapore','japan','japanese','tokyo',
+  'korea','seoul','maldives','dubai','abu dhabi','\buae\b','qatar','doha','saudi','riyadh','jeddah',
+  'middle east','africa','african','egypt','cairo','nigeria','kenya','morocco','marrakech',
+  'australia','australian','sydney','melbourne','brisbane','new zealand','auckland',
+  'canada','canadian','toronto','ontario','vancouver','montreal','quebec','calgary',
+  'mexico','cancun','cabo','caribbean','bahamas','jamaica','bali','indonesia','jakarta',
+  'thailand','bangkok','phuket','vietnam','hanoi','philippines','manila','malaysia',
+  'kuala lumpur','poland','warsaw','netherlands','amsterdam','switzerland','zurich','geneva',
+  'austria','vienna','greece','athens','santorini','turkey','istanbul','brazil','argentina',
+  'sri lanka','galle','colombo','nepal','fiji','tahiti','maldivian','south america','latin america'
+)
+$usRegex      = '(?i)\b(' + ($usSignals -join '|') + ')\b'
+$foreignRegex = '(?i)\b(' + ($foreignSignals -join '|') + ')\b'
+
+function Test-USRelevant([string]$text) {
+    if ($text -match $usRegex)      { return $true }   # explicit U.S. cue wins
+    if ($text -match $foreignRegex) { return $false }  # explicit foreign cue drops
+    return $true                                       # no location cue -> keep
+}
+
+# --- Near-duplicate detection ----------------------------------------------
+# Same story syndicated across outlets often has near-identical (not identical)
+# headlines, which an exact-match check misses. Compare significant-word sets and
+# treat titles above a similarity threshold as the same story.
+$dupStop = @('the','and','for','with','from','its','new','will','has','have','that','this',
+             'hotel','hotels','resort','resorts','inn','suites','spa','group','company','announces',
+             'announced','launches','launch','opens','open','first','amid')
+function Token-Set([string]$title) {
+    $t = ($title.ToLower() -replace '[^a-z0-9 ]', ' ')
+    $words = $t -split '\s+' | Where-Object { $_.Length -ge 3 -and ($dupStop -notcontains $_) }
+    return @($words | Select-Object -Unique)
+}
+function Jaccard($a, $b) {
+    if ($a.Count -eq 0 -or $b.Count -eq 0) { return 0 }
+    $inter = @($a | Where-Object { $b -contains $_ }).Count
+    $union = $a.Count + $b.Count - $inter
+    if ($union -le 0) { return 0 }
+    return $inter / $union
+}
+
 # ---------------------------------------------------------------------------
 # Fetch + parse feeds
 # ---------------------------------------------------------------------------
 $articles = @()
 $sourcesOk = @()
 $sourcesFail = @()
+$skippedForeign = 0
 
 foreach ($feed in $config.feeds) {
     try {
@@ -127,6 +195,12 @@ foreach ($feed in $config.feeds) {
                        elseif ($it.content)  { Node-Text $it.content }
                        else { '' }
             $summary = Truncate (Clean-Text $rawDesc) 220
+
+            # U.S.-only filter (skip articles clearly about non-U.S. properties).
+            if ($config.usOnly -and -not (Test-USRelevant "$title $summary")) {
+                $skippedForeign++
+                continue
+            }
 
             # Per-feed category override (e.g. a dedicated appointments feed) wins;
             # otherwise classify by keywords.
@@ -164,11 +238,40 @@ if ($articles.Count -eq 0) {
 }
 
 # ---------------------------------------------------------------------------
-# Dedupe (by normalized title) + sort newest first
+# Dedupe: exact title, same URL, AND near-identical headlines across sources.
 # ---------------------------------------------------------------------------
-$seen = @{}
-$unique = foreach ($a in $articles) {
-    if (-not $seen.ContainsKey($a.Key)) { $seen[$a.Key] = $true; $a }
+$DUP_THRESHOLD = 0.5
+$kept       = [System.Collections.ArrayList]::new()
+$keptTokens = [System.Collections.ArrayList]::new()
+$seenKey    = @{}
+$seenLink   = @{}
+$dupExamples = @()
+
+foreach ($a in $articles) {
+    $linkKey = ($a.Link.ToLower() -replace '[#?].*$', '').TrimEnd('/')
+    if ($seenKey.ContainsKey($a.Key))   { $dupExamples += "exact title: $($a.Title) [$($a.Source)]"; continue }
+    if ($seenLink.ContainsKey($linkKey)){ $dupExamples += "same link:   $($a.Title) [$($a.Source)]"; continue }
+
+    $tok = Token-Set $a.Title
+    $isDup = $false
+    for ($i = 0; $i -lt $keptTokens.Count; $i++) {
+        if ((Jaccard $tok $keptTokens[$i]) -ge $DUP_THRESHOLD) {
+            $dupExamples += "near-dup:    $($a.Title) [$($a.Source)]  ~  $($kept[$i].Title) [$($kept[$i].Source)]"
+            $isDup = $true; break
+        }
+    }
+    if ($isDup) { continue }
+
+    [void]$kept.Add($a); [void]$keptTokens.Add($tok)
+    $seenKey[$a.Key] = $true; $seenLink[$linkKey] = $true
+}
+$unique = @($kept)
+$removedDupes = $articles.Count - $unique.Count
+
+Write-Host "`nFetched $($articles.Count) U.S.-relevant articles; removed $removedDupes duplicate(s); skipped $skippedForeign non-U.S."
+if ($dupExamples.Count) {
+    Write-Host "Duplicates removed:"
+    $dupExamples | Select-Object -First 20 | ForEach-Object { Write-Host "  - $_" }
 }
 
 $sorted = $unique | Sort-Object -Property @{ Expression = {
