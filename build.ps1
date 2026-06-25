@@ -160,6 +160,21 @@ function Jaccard($a, $b) {
     return $inter / $union
 }
 
+# --- H2A client matching ----------------------------------------------------
+# Returns the list of client/owner names whose terms appear in the text.
+$clients = @($config.clients)
+$clientType = @{}
+foreach ($c in $clients) { $clientType["$($c.name)"] = "$($c.type)" }
+function Match-Clients([string]$text) {
+    $hits = @()
+    foreach ($c in $clients) {
+        foreach ($term in $c.terms) {
+            if ($text -match ('(?i)\b' + [regex]::Escape($term) + '\b')) { $hits += "$($c.name)"; break }
+        }
+    }
+    return @($hits | Select-Object -Unique)
+}
+
 # ---------------------------------------------------------------------------
 # Fetch + parse feeds
 # ---------------------------------------------------------------------------
@@ -196,8 +211,13 @@ foreach ($feed in $config.feeds) {
                        else { '' }
             $summary = Truncate (Clean-Text $rawDesc) 220
 
-            # U.S.-only filter (skip articles clearly about non-U.S. properties).
-            if ($config.usOnly -and -not (Test-USRelevant "$title $summary")) {
+            $text        = "$title $summary"
+            $isUS        = Test-USRelevant $text
+            $clientHits  = Match-Clients $text
+
+            # U.S.-only filter: drop clearly non-U.S. articles UNLESS they mention an
+            # H2A client/owner (those stay so they can appear on the Clients tab).
+            if ($config.usOnly -and -not $isUS -and $clientHits.Count -eq 0) {
                 $skippedForeign++
                 continue
             }
@@ -220,6 +240,8 @@ foreach ($feed in $config.feeds) {
                 Date     = $date
                 Source   = $feed.name
                 Category = $cat
+                IsUS     = $isUS
+                Clients  = $clientHits
                 Key      = (Norm-Key $title)
             }
             $count++
@@ -305,7 +327,9 @@ function Distribute($items, [int]$perSource, [int]$total) {
 
 $maxN = [int]$config.maxPerSection
 $perSrc = if ($config.maxPerSource) { [int]$config.maxPerSource } else { $maxN }
-$exec     = Distribute (@($sorted | Where-Object { $_.Category -eq 'exec' }))     $perSrc $maxN
+# Executive Moves / Industry News are U.S.-only; client articles may be foreign so
+# they are excluded here and shown only on the Clients tab.
+$exec     = Distribute (@($sorted | Where-Object { $_.Category -eq 'exec' -and $_.IsUS }))     $perSrc $maxN
 
 # Keep the two sections "somewhat even": cap Industry at balanceRatio x the number
 # of executive articles (executive content is inherently scarcer). Set balanceRatio
@@ -315,26 +339,46 @@ if ($config.balanceRatio -and $exec.Count -gt 0) {
     $ratioCap = [int][Math]::Ceiling($exec.Count * [double]$config.balanceRatio)
     $industryMax = [Math]::Min($maxN, [Math]::Max($ratioCap, 12))
 }
-$industry = Distribute (@($sorted | Where-Object { $_.Category -eq 'industry' })) $perSrc $industryMax
+$industry = Distribute (@($sorted | Where-Object { $_.Category -eq 'industry' -and $_.IsUS })) $perSrc $industryMax
 
-Write-Host "`nShowing $($exec.Count) executive, $($industry.Count) industry (of $($unique.Count) unique fetched)"
+# H2A Clients tab: every deduped article mentioning a client/owner. Sort so news
+# about an actual implementation property ranks above broad owner-group news.
+$clientArticles = @($sorted | Where-Object { $_.Clients.Count -gt 0 }) |
+    Sort-Object -Property `
+        @{ Expression = { @($_.Clients | Where-Object { $clientType[$_] -eq 'property' }).Count -gt 0 }; Descending = $true }, `
+        @{ Expression = { if ($_.Date) { $_.Date } else { [DateTimeOffset]::MinValue } }; Descending = $true } |
+    Select-Object -First $maxN
+
+Write-Host "`nShowing $($exec.Count) executive, $($industry.Count) industry, $($clientArticles.Count) client (of $($unique.Count) unique fetched)"
 Write-Host "Executive Moves source mix:"
 $exec | Group-Object Source | Sort-Object Count -Descending | ForEach-Object { Write-Host ("  {0,-32} {1}" -f $_.Name, $_.Count) }
 Write-Host "Industry News source mix:"
 $industry | Group-Object Source | Sort-Object Count -Descending | ForEach-Object { Write-Host ("  {0,-32} {1}" -f $_.Name, $_.Count) }
+Write-Host "H2A Clients matched:"
+$clientArticles | ForEach-Object { $_.Clients } | Group-Object | Sort-Object Count -Descending | ForEach-Object { Write-Host ("  {0,-32} {1}" -f $_.Name, $_.Count) }
+if ($clientArticles.Count -eq 0) { Write-Host "  (no client matches today)" }
 
 # ---------------------------------------------------------------------------
 # Render HTML
 # ---------------------------------------------------------------------------
 function Esc([string]$s) { return [System.Net.WebUtility]::HtmlEncode($s) }
 
-function Render-Card($a) {
+function Render-Card($a, [bool]$showClients = $false) {
     $when = if ($a.Date) { $a.Date.ToString('MMM d, yyyy') } else { '' }
     $sum  = if ($a.Summary) { "<p class=`"sum`">$(Esc $a.Summary)</p>" } else { '' }
+    $ctags = ''
+    if ($showClients -and $a.Clients.Count) {
+        $pills = ($a.Clients | ForEach-Object {
+            $cls = if ($clientType[$_] -eq 'property') { 'ctag prop' } else { 'ctag' }
+            "<span class=`"$cls`">$(Esc $_)</span>"
+        }) -join ''
+        $ctags = "<div class=`"ctags`">$pills</div>"
+    }
     @"
       <article class="card">
         <div class="meta"><span class="src">$(Esc $a.Source)</span><span class="dot">&middot;</span><span class="date">$when</span></div>
         <h3><a href="$(Esc $a.Link)" target="_blank" rel="noopener">$(Esc $a.Title)</a></h3>
+        $ctags
         $sum
       </article>
 "@
@@ -342,6 +386,11 @@ function Render-Card($a) {
 
 $execCards     = ($exec     | ForEach-Object { Render-Card $_ }) -join "`n"
 $industryCards = ($industry | ForEach-Object { Render-Card $_ }) -join "`n"
+$clientCards   = if ($clientArticles.Count) {
+    ($clientArticles | ForEach-Object { Render-Card $_ $true }) -join "`n"
+} else {
+    '<p class="empty">No client-related news today. This tab updates daily &mdash; check back tomorrow.</p>'
+}
 
 # Build/updated timestamp. Allow override via BUILD_TIME env (GitHub Actions sets it).
 $nowUtc = if ($env:BUILD_TIME) { [DateTimeOffset]::Parse($env:BUILD_TIME) } else { [DateTimeOffset]::UtcNow }
@@ -400,6 +449,11 @@ $html = @"
   .card h3 a{color:var(--navy);text-decoration:none;}
   .card h3 a:hover{color:var(--teal);text-decoration:underline;}
   .card .sum{margin:8px 0 0;color:var(--dgray);font-size:14px;}
+  .card .ctags{margin:7px 0 0;display:flex;flex-wrap:wrap;gap:5px;}
+  .card .ctag{background:var(--lgray);color:var(--mgray);font-size:11px;font-weight:700;
+    border-radius:20px;padding:2px 10px;letter-spacing:.02em;border:1px solid #e2e8ef;}
+  .card .ctag.prop{background:var(--teal);color:#fff;border-color:var(--teal);}
+  .empty{padding:28px 20px;color:var(--mgray);font-size:15px;}
   footer{max-width:1100px;margin:0 auto;padding:24px 20px 50px;color:var(--mgray);font-size:13px;}
   footer .src-list{color:var(--mgray);margin-top:6px;}
   @media(max-width:560px){header.site h1{font-size:24px;}.grid{grid-template-columns:1fr;}}
@@ -421,12 +475,23 @@ $html = @"
 </div>
 
 <div class="tabs">
-  <button class="tab active" data-tab="exec">Executive Moves<span class="n">$($exec.Count)</span></button>
+  <button class="tab active" data-tab="clients">H2A Clients<span class="n">$($clientArticles.Count)</span></button>
+  <button class="tab" data-tab="exec">Executive Moves<span class="n">$($exec.Count)</span></button>
   <button class="tab" data-tab="industry">Industry News<span class="n">$($industry.Count)</span></button>
 </div>
 
 <main>
-  <section class="panel active" id="exec">
+  <section class="panel active" id="clients">
+    <div class="panel-head">
+      <h2>H2A Clients</h2>
+      <p class="desc">News mentioning H2A's active-implementation properties and ownership groups.</p>
+    </div>
+    <div class="grid">
+$clientCards
+    </div>
+  </section>
+
+  <section class="panel" id="exec">
     <div class="panel-head">
       <h2>Executive Moves</h2>
       <p class="desc">Appointments, promotions, and leadership changes across the hotel industry.</p>

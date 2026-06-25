@@ -6,6 +6,21 @@
   "maxPerSource": 5,
   "balanceRatio": 1.6,
   "usOnly": true,
+  "clients": [
+    { "name": "Hotel Del Coronado",          "type": "property", "terms": ["Hotel Del Coronado", "Del Coronado"] },
+    { "name": "EAST Miami",                   "type": "property", "terms": ["EAST Miami"] },
+    { "name": "Four Seasons San Francisco",   "type": "property", "terms": ["Four Seasons San Francisco", "Four Seasons SF"] },
+    { "name": "Grand Wailea",                 "type": "property", "terms": ["Grand Wailea"] },
+    { "name": "Sunseeker Resort",             "type": "property", "terms": ["Sunseeker"] },
+    { "name": "W Fort Lauderdale",            "type": "property", "terms": ["W Fort Lauderdale", "W Ft Lauderdale", "W Ft. Lauderdale"] },
+    { "name": "The Westin Portland",          "type": "property", "terms": ["Westin Portland"] },
+    { "name": "Blackstone (BRE)",             "type": "owner",    "terms": ["Blackstone", "BRE"] },
+    { "name": "BlackRock",                    "type": "owner",    "terms": ["BlackRock"] },
+    { "name": "IHG",                          "type": "owner",    "terms": ["IHG", "InterContinental Hotels Group"] },
+    { "name": "Brookfield",                   "type": "owner",    "terms": ["Brookfield"] },
+    { "name": "Salamander",                   "type": "owner",    "terms": ["Salamander"] },
+    { "name": "Hilton",                       "type": "owner",    "terms": ["Hilton"] }
+  ],
   "feeds": [
     { "name": "Hospitality Net Appointments", "url": "https://www.hospitalitynet.org/rss/appointments.xml", "category": "exec" },
     { "name": "eHotelier Appointments", "url": "https://insights.ehotelier.com/category/appointments/feed/", "category": "exec" },
