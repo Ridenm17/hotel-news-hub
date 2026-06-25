@@ -129,7 +129,31 @@ $foreignSignals = @(
   'thailand','bangkok','phuket','vietnam','hanoi','philippines','manila','malaysia',
   'kuala lumpur','poland','warsaw','netherlands','amsterdam','switzerland','zurich','geneva',
   'austria','vienna','greece','athens','santorini','turkey','istanbul','brazil','argentina',
-  'sri lanka','galle','colombo','nepal','fiji','tahiti','maldivian','south america','latin america'
+  'sri lanka','galle','colombo','nepal','fiji','tahiti','maldivian','south america','latin america',
+  # India (frequent in global brand-expansion stories)
+  'jaipur','goa','pune','chennai','hyderabad','kolkata','ahmedabad','kochi','gurugram','gurgaon',
+  'noida','agra','udaipur','rishikesh','adani',
+  # Asia-Pacific
+  'chiang mai','da nang','cebu','osaka','kyoto','taipei','taiwan','macau','guangzhou','shenzhen',
+  'chengdu','hangzhou','perth','adelaide','gold coast','wellington','queenstown','christchurch',
+  # Middle East & Africa
+  'muscat','oman','bahrain','manama','kuwait','amman','jordan','beirut','lebanon','sharjah',
+  'ras al khaimah','lagos','accra','ghana','johannesburg','cape town','south africa','ethiopia',
+  'tanzania','zanzibar','mauritius','seychelles','rwanda','kigali',
+  # Europe
+  'brussels','belgium','copenhagen','denmark','stockholm','sweden','oslo','norway','helsinki',
+  'finland','prague','czech','budapest','hungary','krakow','lyon','nice','cannes','marseille',
+  'cologne','dusseldorf','stuttgart','seville','malaga','marbella','ibiza','mallorca','majorca',
+  'edinburgh','glasgow','leeds','liverpool','belfast','basel','rotterdam','the hague','antwerp',
+  'reykjavik','iceland',
+  # Latin America & Caribbean
+  'rio de janeiro','sao paulo','lima','peru','bogota','colombia','santiago','chile','quito',
+  'ecuador','costa rica','montevideo','uruguay','cartagena','punta cana','dominican republic',
+  'puerto vallarta','los cabos','riviera maya','tulum','mexico city','guadalajara','monterrey',
+  'aruba','barbados','st lucia','turks and caicos','antigua','grenada','curacao','cayman',
+  'anguilla','bermuda','nassau','montego bay',
+  # Canada
+  'ottawa','edmonton','winnipeg','halifax','banff','whistler'
 )
 $usRegex      = '(?i)\b(' + ($usSignals -join '|') + ')\b'
 $foreignRegex = '(?i)\b(' + ($foreignSignals -join '|') + ')\b'
