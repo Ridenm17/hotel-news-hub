@@ -12,7 +12,7 @@ on:
   workflow_dispatch:   # lets you trigger a refresh manually from the Actions tab
 
 permissions:
-  contents: read
+  contents: write   # needed by the keepalive step below to push a periodic commit
   pages: write
   id-token: write
 
@@ -46,3 +46,13 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deploy
         uses: actions/deploy-pages@v4
+
+      # GitHub auto-disables scheduled workflows after 60 days with no repo
+      # commits. This makes a small commit only when the repo is nearing that
+      # limit, resetting the timer so the daily build never gets switched off.
+      # Non-fatal: if it ever errors, the site still deploys above.
+      - name: Keep the daily schedule alive
+        uses: gautamkrishnar/keepalive-workflow@v2
+        continue-on-error: true
+        with:
+          time_elapsed: 45
