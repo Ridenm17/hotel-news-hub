@@ -52,6 +52,30 @@ const CONFIG = {
     { name: "Salamander", type: "owner", terms: ["Salamander"] },
     { name: "Hilton", type: "owner", terms: ["Hilton"] },
   ],
+  // Additional simple watchlist tabs (no property/owner distinction — just a
+  // name and the terms that trigger a match). Each becomes its own tab.
+  watchlists: [
+    {
+      key: "consulting",
+      label: "Hospitality Consulting",
+      description: "News mentioning competing hospitality consulting firms.",
+      entries: [
+        { name: "Galleon Advisors", terms: ["Galleon Advisors"] },
+        { name: "Carpedia International", terms: ["Carpedia International", "Carpedia"] },
+      ],
+    },
+    {
+      key: "tech",
+      label: "Tech",
+      description: "News mentioning hospitality technology and workforce management vendors.",
+      entries: [
+        { name: "Hotel Effectiveness", terms: ["Hotel Effectiveness"] },
+        { name: "OnTrack", terms: ["OnTrack"] },
+        { name: "UKG", terms: ["UKG"] },
+        { name: "Unifocus", terms: ["Unifocus", "UniFocus"] },
+      ],
+    },
+  ],
   feeds: [
     { name: "Hospitality Net Appointments", url: "https://www.hospitalitynet.org/rss/appointments.xml", category: "exec" },
     { name: "eHotelier Appointments", url: "https://insights.ehotelier.com/category/appointments/feed/", category: "exec" },
@@ -334,6 +358,24 @@ function matchClients(text) {
   return hits;
 }
 
+// Generic matcher for the simple watchlist tabs (Hospitality Consulting, Tech, ...).
+const WATCHLIST_MATCHERS = (CONFIG.watchlists || []).map((wl) => ({
+  key: wl.key,
+  label: wl.label,
+  description: wl.description,
+  entries: wl.entries.map((e) => ({
+    name: e.name,
+    res: e.terms.map((t) => new RegExp("\\b" + escapeRegExp(t) + "\\b", "i")),
+  })),
+}));
+function matchWatchlist(entries, text) {
+  const hits = [];
+  for (const e of entries) {
+    if (e.res.some((re) => re.test(text))) hits.push(e.name);
+  }
+  return hits;
+}
+
 // ---------------------------------------------------------------------------
 // Round-robin distribute (cap per source, interleave)
 // ---------------------------------------------------------------------------
@@ -403,6 +445,8 @@ async function buildSite() {
       const text = `${it.title} ${it.summary}`;
       const isUS = isUSRelevant(text);
       const clientHits = matchClients(text);
+      const watchlistHits = {};
+      for (const wl of WATCHLIST_MATCHERS) watchlistHits[wl.key] = matchWatchlist(wl.entries, text);
 
       if (CONFIG.usOnly && !isUS) {
         skippedForeign++;
@@ -421,6 +465,7 @@ async function buildSite() {
         category,
         isUS,
         clients: clientHits,
+        watchlistHits,
         key: normKey(it.title),
       });
     }
@@ -496,17 +541,37 @@ async function buildSite() {
     })
     .slice(0, maxN);
 
-  log.push("");
-  log.push(`Showing ${exec.length} executive, ${industry.length} industry, ${clientArticles.length} client (of ${kept.length} unique fetched)`);
+  const watchlistResults = WATCHLIST_MATCHERS.map((wl) => {
+    const arts = sorted
+      .filter((a) => a.watchlistHits[wl.key] && a.watchlistHits[wl.key].length > 0)
+      .slice(0, maxN);
+    return { key: wl.key, label: wl.label, description: wl.description, articles: arts };
+  });
 
-  const html = renderHTML({ exec, industry, clientArticles });
-  return { html, log: log.join("\n"), counts: { exec: exec.length, industry: industry.length, clients: clientArticles.length } };
+  log.push("");
+  log.push(
+    `Showing ${exec.length} executive, ${industry.length} industry, ${clientArticles.length} client, ` +
+      watchlistResults.map((w) => `${w.articles.length} ${w.label}`).join(", ") +
+      ` (of ${kept.length} unique fetched)`
+  );
+
+  const html = renderHTML({ exec, industry, clientArticles, watchlistResults });
+  return {
+    html,
+    log: log.join("\n"),
+    counts: {
+      exec: exec.length,
+      industry: industry.length,
+      clients: clientArticles.length,
+      ...Object.fromEntries(watchlistResults.map((w) => [w.key, w.articles.length])),
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
 // Render HTML — same H2A branding/CSS as the original PowerShell build.
 // ---------------------------------------------------------------------------
-function renderCard(a, showClients) {
+function renderCard(a, showClients, tagNames) {
   const when = a.dateMs
     ? new Date(a.dateMs).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
     : "";
@@ -520,6 +585,9 @@ function renderCard(a, showClients) {
       })
       .join("");
     ctags = `<div class="ctags">${pills}</div>`;
+  } else if (tagNames && tagNames.length) {
+    const pills = tagNames.map((n) => `<span class="ctag">${esc(n)}</span>`).join("");
+    ctags = `<div class="ctags">${pills}</div>`;
   }
   return `
       <article class="card">
@@ -530,12 +598,36 @@ function renderCard(a, showClients) {
       </article>`;
 }
 
-function renderHTML({ exec, industry, clientArticles }) {
+function renderHTML({ exec, industry, clientArticles, watchlistResults }) {
   const execCards = exec.map((a) => renderCard(a, false)).join("\n");
   const industryCards = industry.map((a) => renderCard(a, false)).join("\n");
   const clientCards = clientArticles.length
     ? clientArticles.map((a) => renderCard(a, true)).join("\n")
     : '<p class="empty">No client-related news today. This tab updates daily &mdash; check back tomorrow.</p>';
+
+  const watchlistTabs = (watchlistResults || [])
+    .map(
+      (w) =>
+        `  <button class="tab" data-tab="wl-${esc(w.key)}">${esc(w.label)}<span class="n">${w.articles.length}</span></button>`
+    )
+    .join("\n");
+
+  const watchlistPanels = (watchlistResults || [])
+    .map((w) => {
+      const cards = w.articles.length
+        ? w.articles.map((a) => renderCard(a, false, a.watchlistHits[w.key])).join("\n")
+        : `<p class="empty">No ${esc(w.label)} news today. This tab updates daily &mdash; check back tomorrow.</p>`;
+      return `  <section class="panel" id="wl-${esc(w.key)}">
+    <div class="panel-head">
+      <h2>${esc(w.label)}</h2>
+      <p class="desc">${esc(w.description)}</p>
+    </div>
+    <div class="grid">
+${cards}
+    </div>
+  </section>`;
+    })
+    .join("\n\n");
 
   const nowUtc = new Date();
   const stamp =
@@ -622,6 +714,7 @@ function renderHTML({ exec, industry, clientArticles }) {
 
 <div class="tabs">
   <button class="tab active" data-tab="clients">H2A Clients<span class="n">${clientArticles.length}</span></button>
+${watchlistTabs}
   <button class="tab" data-tab="exec">Executive Moves<span class="n">${exec.length}</span></button>
   <button class="tab" data-tab="industry">Industry News<span class="n">${industry.length}</span></button>
 </div>
@@ -636,6 +729,8 @@ function renderHTML({ exec, industry, clientArticles }) {
 ${clientCards}
     </div>
   </section>
+
+${watchlistPanels}
 
   <section class="panel" id="exec">
     <div class="panel-head">
